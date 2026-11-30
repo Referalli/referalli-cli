@@ -5,6 +5,12 @@ All notable changes to `@referalli/cli` are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor
 bump may include breaking changes; they are called out under **Changed**.
 
+
+## 0.4.21 - 2026-11-30
+
+- **Fixed:** `apply` checks every Stripe key it will send (`stripeKeyEnv`, `stripeCredits.secretKeyEnv`) with Stripe before writing anything, so a key Stripe rejects no longer leaves a half-applied program.
+- **Added:** `plan`/`apply` warn when a program's tracking consent would be `none`, and when a `publicHandle` is planned with a test key (join pages are live-mode only). `doctor` with a test key reports join pages as `info` instead of failing.
+
 ## 0.4.20 - 2026-11-20
 
 ### Added

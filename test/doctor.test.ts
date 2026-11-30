@@ -373,6 +373,12 @@ describe('referalli doctor', () => {
       expect(statuses(fixed.out)['widget.prg_1']).toBeUndefined();
     });
 
+    it('SlideCold: a test key reports join pages as live-only instead of failing', async () => {
+      const program = { id: 'prg_1', name: 'Pro', status: 'active', publicHandle: 'pro', settings: { settlement: 'payout' } };
+      const { out } = await run(healthy({ 'GET /v1/programs': [program], 'GET /join/pro': new Response('gone', { status: 404 }) }), ['--json']);
+      expect(statuses(out)['join.prg_1']).toBe('info');
+    });
+
     it('R-30: staleness reads lastSignupReceivedAt when the API sends it', async () => {
       const { out } = await run(
         healthy({

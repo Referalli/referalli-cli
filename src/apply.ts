@@ -95,7 +95,7 @@ const PROGRAM_TOP = ['name', 'attributionModel', 'cookieWindowDays', 'signupToCo
 const PROGRAM_SETTINGS = [
   'probabilisticPolicy', 'selfReferralPolicy', 'splitCommissions', 'utmTemplate', 'allowPaidSearch', 'challengeLinks', 'settlement', 'creditRate',
   'payPerCall', 'cartWindowDays', 'caps', 'countries', 'storefronts', 'signupPaymentGraceMinutes', 'mobileApp', 'howItWorksMd', 'trafficSources',
-  'exclusiveWith', 'priority', 'allowedRange', 'attributionScope', 'productMatch', 'payoutTaxFormPolicy', 'recordCountry', 'merchantCreditBps', 'clawbackPaidReversals',
+  'exclusiveWith', 'priority', 'allowedRange', 'attributionScope', 'productMatch', 'payoutTaxFormPolicy', 'recordCountry', 'merchantCreditBps', 'clawbackPaidReversals', 'payouts',
 ] as const;
 // Passed through to PATCH as-is; read back top-level, else under `settings` (R-07/R-22/R-31 fields).
 const PROGRAM_PASS = ['termsUrl', 'faqUrl', 'supportUrl', 'trackingConsent'] as const;
@@ -325,6 +325,22 @@ export interface Change {
   checkOnly?: boolean;
   /** Performs the change; returns once-shown secrets as [label, value]. */
   run?: (ctx: RunCtx) => Promise<Array<[string, string]>>;
+  /** Checked for every change before any change runs, so a bad input can't leave the account half applied. */
+  preflight?: () => Promise<void>;
+}
+
+/**
+ * A Stripe key the plan will send, checked with Stripe itself: a key Stripe rejects (or one without the permission the call
+ * needs) stops apply before anything is written. Stripe unreachable: left to the API's own check.
+ */
+export async function checkStripeKey(label: string, envName: string, key: string, resource: 'customers' | 'webhook_endpoints', fetchFn: typeof fetch = fetch): Promise<void> {
+  const res = await fetchFn(`https://api.stripe.com/v1/${resource}?limit=1`, { method: 'GET', headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  if (!res) return;
+  if (res.status === 401) throw new ConfigError(`${label}: Stripe rejected the key in $${envName} (revoked, rolled or mistyped). Nothing was changed.`);
+  if (res.status === 403) {
+    const need = resource === 'customers' ? 'Customers write' : 'Webhook Endpoints write';
+    throw new ConfigError(`${label}: the key in $${envName} lacks ${need} in Stripe. Nothing was changed.`);
+  }
 }
 
 interface RunCtx {
@@ -409,9 +425,20 @@ export async function buildPlan(
     for (const s of refs ?? []) if (!known.has(s)) throw new ConfigError(`${where}: unknown program "${s}"`);
   };
 
+  const keyLive = lazy(() => client.request<{ apiKey: { livemode?: boolean } | null }>('GET', '/v1/me').then((m) => m.apiKey?.livemode !== false));
+  const orgConsentMode = lazy(() => client.request<{ mode?: string }>('GET', '/v1/org/tracking-consent').then((c) => c.mode ?? 'none'));
   for (const spec of config.programs) {
     const cur = programs.find((p) => p.slug === spec.slug);
     const label = `program "${spec.slug}"`;
+    if (typeof spec.publicHandle === 'string' && (await keyLive()) === false) {
+      warnings.push(`${label}: join pages are served in live mode only, so /join/${spec.publicHandle} answers 404 with this test key (publicPage is optional). Apply with a live key to check it.`);
+    }
+    if (spec.trackingConsent === undefined && spec.consent === undefined && !cur?.trackingConsent && (await orgConsentMode()) === 'none') {
+      warnings.push(
+        `${label}: trackingConsent isn't set and the org's mode is none, so aff.js stores the referral before the visitor chooses` +
+          `${cur ? '' : ' (a new program in an org with a Cookie Munch site starts with cookiemunch)'}. Set trackingConsent: cookiemunch (or auto).`,
+      );
+    }
     const desired: Obj = {};
     for (const k of [...PROGRAM_TOP, ...PROGRAM_SETTINGS, ...PROGRAM_PASS, ...Object.keys(PROGRAM_BLOCKS), 'destinationUrl']) if (spec[k] !== undefined) desired[k] = spec[k];
     // exclusiveWith takes program ids: slugs of programs on the account (or in this file) are translated.
@@ -602,6 +629,7 @@ export async function buildPlan(
         kind: 'stripeCredits',
         label: `stripeCredits "${spec.slug}"`,
         fields,
+        ...(sendKey ? { preflight: () => checkStripeKey(`programs "${spec.slug}".stripeCredits`, secretKeyEnv!, env[secretKeyEnv!]!, 'customers', client.fetchFn) } : {}),
         run: async (ctx) => {
           const body = { ...want, metadataKey: want.metadataKey ?? undefined, ...(sendKey ? { secretKey: env[secretKeyEnv!] } : {}) };
           await ctx.client.request('PUT', `/v1/programs/${ctx.ids.get(spec.slug)}/stripe-credits`, body);
@@ -879,6 +907,7 @@ export async function buildPlan(
             ...Object.entries(want).map(([k, v]): Field => [k, undefined, v]),
             ...(key ? [['stripeKey', undefined, `(from $${key})`] as Field] : []),
           ],
+          ...(key ? { preflight: () => checkStripeKey(label, key, env[key]!, 'webhook_endpoints', client.fetchFn) } : {}),
           run: async (ctx) => {
             const body = { name: spec.name, provider: spec.provider, ...apiBody(ctx, Object.keys(createFields).filter((k) => createFields[k] !== null)), ...(key ? { stripeKey: env[key] } : {}) };
             const made = await create(ctx.client, '/v1/billing/connections', 'billing', spec.name, body);
@@ -1310,6 +1339,7 @@ export async function runApply(
   if (opts.secretFormat && !['env', 'json'].includes(opts.secretFormat)) throw new ConfigError('--secret-format is env or json');
   // An existing file must be one we can add to; its names are checked again after the creates.
   if (opts.secretFile && existsSync(opts.secretFile)) existingSecretNames(opts.secretFile, format);
+  for (const c of runnable) await c.preflight?.();
   const ctx: RunCtx = { client, ids, out: (line) => io.out(line), envOut };
   const secrets: Array<[string, string]> = [];
   try {

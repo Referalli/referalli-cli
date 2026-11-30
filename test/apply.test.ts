@@ -890,7 +890,7 @@ billingConnections:
     expect(t.text()).toContain('Warning: billingConnection "snap-billing": customerRefMetadataKey "accountId" doesn\'t look like an Atlas user-id key');
     const fine = harness(acct);
     await runCli(['plan', writeConfig(FILE.replace(/ {4}programKey.*\n| {4}auth:.*\n| {4}consent:.*\n| {4}integrations:.*\n/g, '').replace('accountId', 'atlasUserId')), '--check'], fine.io);
-    expect(fine.text()).not.toContain('Warning:');
+    expect(fine.text()).not.toContain("doesn't look like an Atlas");
   });
 
   describe('program settings, linked programs, rule versions, --exit-code (RF-24)', () => {
@@ -975,5 +975,33 @@ programs:
       expect(t.text()).toContain('unknown field "attributionScop" (allowed: slug, name,');
       expect(t.text()).toContain('attributionScope');
     });
+  });
+});
+
+describe('SlideCold: apply checks before writing', () => {
+  it('a Stripe key Stripe rejects stops apply before anything is created', async () => {
+    const acct = fakeAccount();
+    const base = acct.fetchFn;
+    const fetchFn = (async (url: string, init: RequestInit) =>
+      String(url).startsWith('https://api.stripe.com/') ? new Response('{}', { status: 401 }) : base(url, init)) as typeof fetch;
+    const t = harness({ ...acct, fetchFn }, ENV);
+    expect(await runCli(['apply', writeConfig()], t.io)).not.toBe(0);
+    expect(t.text()).toContain('Stripe rejected the key in $STRIPE_CREDIT_KEY');
+    expect(acct.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    expect(acct.db.programs).toEqual([]);
+  });
+
+  it('warns on consent none, and on a publicHandle with a test key', async () => {
+    const acct = fakeAccount();
+    const base = acct.fetchFn;
+    const fetchFn = (async (url: string, init: RequestInit) =>
+      new URL(url).pathname === '/v1/me' ? new Response(JSON.stringify({ apiKey: { id: 'key_self', programIds: null, livemode: false } })) : base(url, init)) as typeof fetch;
+    const t = harness({ ...acct, fetchFn });
+    expect(await runCli(['plan', writeConfig('programs:\n  - slug: sc\n    name: SC\n    publicHandle: slidecold\n')], t.io)).toBe(0);
+    expect(t.text()).toContain("trackingConsent isn't set and the org's mode is none");
+    expect(t.text()).toContain('join pages are served in live mode only');
+    const ok = harness(fakeAccount());
+    expect(await runCli(['plan', writeConfig('programs:\n  - slug: sc\n    name: SC\n    trackingConsent: cookiemunch\n')], ok.io)).toBe(0);
+    expect(ok.text()).not.toContain('trackingConsent isn');
   });
 });

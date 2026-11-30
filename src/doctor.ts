@@ -500,7 +500,13 @@ async function unpaidChecks(client: Client, programs: Program[], now: Date): Pro
 }
 
 /** A program with a publicHandle: the public program and its join page answer. */
-async function joinChecks(client: Client, programs: Program[], fetchFn: typeof fetch): Promise<Check[]> {
+async function joinChecks(client: Client, programs: Program[], fetchFn: typeof fetch, live = true): Promise<Check[]> {
+  // Join pages are served for live-mode programs only: a test-mode one always answers 404, whatever its publicPage.
+  if (!live) {
+    return programs
+      .filter((p) => p.publicHandle)
+      .map((p) => ({ id: `join.${p.id}`, status: 'info' as const, message: `program "${p.name}": join pages are served in live mode only, so /join/${p.publicHandle} isn't checked with a test key` }));
+  }
   return Promise.all(
     programs
       .filter((p) => p.publicHandle)
@@ -690,7 +696,7 @@ export async function runDoctor(io: Io, client: Client, flags: Flags, now = new 
           : [orgWide('payouts', () => payoutChecks(client, programs, live)), orgWide('email', () => emailChecks(client, programs))]),
         ...(!scope ? [guard('billing.scope', undefined, async () => billingScopeChecks(await billingList, programs.length))] : []),
         guard('commissions', undefined, () => unpaidChecks(client, programs, now)),
-        guard('join', undefined, () => joinChecks(client, programs, fetchFn)),
+        guard('join', undefined, () => joinChecks(client, programs, fetchFn, live)),
         ...(flags.e2e && program ? [guard('e2e', undefined, () => e2eChecks(client, program, fetchFn, io.env))] : []),
       ])
     ).flat(),

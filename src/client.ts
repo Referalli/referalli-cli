@@ -15,6 +15,8 @@ export type FetchFn = typeof fetch;
 
 export interface Client {
   baseUrl: string;
+  /** The fetch the client uses, for calls to other hosts (Stripe key checks) that tests replace too. */
+  fetchFn?: FetchFn;
   request<T = unknown>(method: string, path: string, body?: unknown, opts?: { signal?: AbortSignal; headers?: Record<string, string> }): Promise<T>;
 }
 
@@ -23,6 +25,7 @@ export function createClient(opts: { baseUrl: string; key?: string; fetchFn?: Fe
   const baseUrl = opts.baseUrl.replace(/\/$/, '');
   return {
     baseUrl,
+    fetchFn,
     async request<T>(method: string, path: string, body?: unknown, ropts: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<T> {
       const headers: Record<string, string> = { 'user-agent': `referalli-cli/${VERSION}`, ...ropts.headers };
       if (opts.key) headers.authorization = `Bearer ${opts.key}`;
